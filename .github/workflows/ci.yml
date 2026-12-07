@@ -25,6 +25,8 @@ jobs:
       # (Docker is already available on GitHub's ubuntu runners).
       - name: Build and test
         run: mvn -B verify
+        env:
+          DOCKER_API_VERSION: "1.44"
 
       - name: Compile the sample webhook consumer
         run: javac -d /tmp/consumer sample-consumer/WebhookConsumer.java
