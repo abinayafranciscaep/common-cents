@@ -20,6 +20,7 @@
     <properties>
         <java.version>21</java.version>
         <jqwik.version>1.9.2</jqwik.version>
+        <testcontainers.version>1.21.4</testcontainers.version>
     </properties>
 
     <dependencies>
