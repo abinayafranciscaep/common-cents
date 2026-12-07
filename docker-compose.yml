@@ -1,0 +1,70 @@
+# One-command demo:  docker compose up --build
+#
+# Starts PostgreSQL, the Common Cents API on http://localhost:8080 and the sample webhook consumer.
+# The keys and secret below are for LOCAL DEMOS ONLY. Never reuse them anywhere real.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: commoncents
+      POSTGRES_USER: commoncents
+      POSTGRES_PASSWORD: commoncents
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U commoncents -d commoncents"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: jdbc:postgresql://postgres:5432/commoncents
+      DATABASE_USER: commoncents
+      DATABASE_PASSWORD: commoncents
+      COMMONCENTS_DEV_WRITE_KEY: cc_test_write_demo_key_do_not_use_in_prod
+      COMMONCENTS_DEV_READ_KEY: cc_test_read_demo_key_do_not_use_in_prod
+      COMMONCENTS_DEV_WEBHOOK_URL: http://webhook-consumer:9000/webhooks
+      COMMONCENTS_DEV_WEBHOOK_SECRET: whsec_dev_secret_change_me
+      # Generous rate limit so the k6 load test measures the server, not the limiter.
+      # (Defaults in application.yml are 200 burst / 100 per second per key.)
+      COMMONCENTS_RATELIMIT_CAPACITY: "5000"
+      COMMONCENTS_RATELIMIT_REFILLPERSECOND: "5000"
+    ports:
+      - "8080:8080"
+
+  webhook-consumer:
+    image: eclipse-temurin:21-jdk
+    working_dir: /consumer
+    command: ["java", "WebhookConsumer.java"]
+    volumes:
+      - ./sample-consumer:/consumer:ro
+    environment:
+      WEBHOOK_SECRET: whsec_dev_secret_change_me
+      PORT: "9000"
+      FAIL_RATE: "${FAIL_RATE:-0}"
+    ports:
+      - "9000:9000"
+
+  # Load test (only runs when asked):  docker compose --profile loadtest run --rm k6
+  k6:
+    image: grafana/k6:latest
+    profiles: ["loadtest"]
+    depends_on:
+      - app
+    environment:
+      BASE_URL: http://app:8080
+      API_KEY: cc_test_write_demo_key_do_not_use_in_prod
+    volumes:
+      - ./loadtest:/scripts:ro
+    command: ["run", "/scripts/k6-payments.js"]
+
+volumes:
+  pgdata:

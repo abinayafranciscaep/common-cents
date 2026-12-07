@@ -1,0 +1,238 @@
+openapi: 3.0.3
+info:
+  title: Common Cents API
+  version: 0.1.0
+  description: |
+    A small payments API with idempotent requests, a double-entry ledger and signed webhooks.
+
+    * Authenticate with `Authorization: Bearer <api key>`. READ keys may only GET.
+    * Amounts are integers in minor units (cents for USD). `1999` means 19.99.
+    * Send `Idempotency-Key: <unique string>` on POSTs so retries are safe. Reusing a key
+      replays the original response (header `Idempotent-Replayed: true`); reusing it with a
+      different body returns 422.
+    * Every response carries `X-Request-Id`. Errors look like
+      `{"error": {"code": "...", "message": "...", "request_id": "..."}}`.
+servers:
+  - url: http://localhost:8080
+security:
+  - bearerAuth: []
+
+paths:
+  /v1/customers:
+    post:
+      summary: Create a customer
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [display_name]
+              properties:
+                display_name: { type: string, maxLength: 200 }
+                email: { type: string }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Customer' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /v1/customers/{id}:
+    get:
+      summary: Retrieve a customer
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Customer' } } } }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /v1/payment_intents:
+    post:
+      summary: Create a payment intent (status "created")
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customer_id, amount, currency]
+              properties:
+                customer_id: { type: string }
+                amount: { type: integer, format: int64, minimum: 1, maximum: 99999999 }
+                currency: { type: string, pattern: '^[a-z]{3}$', example: usd }
+                description: { type: string, maxLength: 500 }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentIntent' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+    get:
+      summary: List a customer's payment intents (newest first)
+      parameters:
+        - { name: customer_id, in: query, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 20, maximum: 100 } }
+      responses:
+        '200':
+          description: OK
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/PaymentIntent' } } } }
+  /v1/payment_intents/{id}:
+    get:
+      summary: Retrieve a payment intent
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentIntent' } } } }
+        '404': { $ref: '#/components/responses/Error' }
+  /v1/payment_intents/{id}/confirm:
+    post:
+      summary: created -> confirmed (or blocked if the risk rules say so)
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentIntent' } } } }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/payment_intents/{id}/capture:
+    post:
+      summary: confirmed -> captured. Posts ledger entries.
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentIntent' } } } }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/payment_intents/{id}/refund:
+    post:
+      summary: captured -> refunded (full refund). Posts reversing ledger entries.
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentIntent' } } } }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/payment_intents/{id}/cancel:
+    post:
+      summary: created or confirmed -> canceled
+      parameters: [{ $ref: '#/components/parameters/Id' }, { $ref: '#/components/parameters/IdempotencyKey' }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/PaymentIntent' } } } }
+        '409': { $ref: '#/components/responses/Error' }
+  /v1/payment_intents/{id}/ledger_entries:
+    get:
+      summary: Ledger entries posted for this payment intent
+      parameters: [{ $ref: '#/components/parameters/Id' }]
+      responses:
+        '200':
+          description: OK
+          content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/LedgerEntry' } } } }
+
+  /v1/ledger/balances:
+    get:
+      summary: Debits, credits and net per account and currency
+      responses:
+        '200': { description: OK }
+  /v1/ledger/reconciliation:
+    get:
+      summary: Run the reconciliation checks now
+      responses:
+        '200':
+          description: Report. "ok" is true when every check passes.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  checked_at: { type: string, format: date-time }
+                  entries_checked: { type: integer }
+                  net_by_currency: { type: object, additionalProperties: { type: integer } }
+                  problems: { type: array, items: { type: string } }
+
+  /v1/webhook_endpoints:
+    post:
+      summary: Register a webhook URL. The signing secret is returned once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [url], properties: { url: { type: string } } }
+      responses:
+        '201': { description: Created }
+        '400': { $ref: '#/components/responses/Error' }
+  /v1/webhook_deliveries:
+    get:
+      summary: Recent webhook delivery attempts and their status
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, default: 20, maximum: 100 } }
+      responses:
+        '200': { description: OK }
+
+  /v1/api_keys:
+    post:
+      summary: Create an API key (needs a WRITE key). The key is shown once; only its hash is stored.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scope]
+              properties:
+                scope: { type: string, enum: [READ, WRITE] }
+                label: { type: string }
+      responses:
+        '201': { description: Created }
+
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer }
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string, maxLength: 255 }
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code: { type: string, example: invalid_state_transition }
+                  message: { type: string }
+                  request_id: { type: string }
+  schemas:
+    Customer:
+      type: object
+      properties:
+        id: { type: string, example: cus_8fK2mQ1xZ0aB3cD4eF5gH6iJ }
+        display_name: { type: string }
+        email: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+    PaymentIntent:
+      type: object
+      properties:
+        id: { type: string, example: pi_3Jd9... }
+        customer_id: { type: string }
+        amount: { type: integer, format: int64 }
+        currency: { type: string }
+        status: { type: string, enum: [created, confirmed, captured, refunded, canceled, blocked] }
+        description: { type: string, nullable: true }
+        risk_flagged: { type: boolean }
+        risk_reasons: { type: array, items: { type: string } }
+        created_at: { type: string, format: date-time }
+        confirmed_at: { type: string, format: date-time, nullable: true }
+        updated_at: { type: string, format: date-time }
+    LedgerEntry:
+      type: object
+      properties:
+        id: { type: integer }
+        journal_id: { type: string }
+        kind: { type: string, enum: [CAPTURE, REFUND] }
+        account: { type: string, enum: [processor_receivable, merchant_payable] }
+        direction: { type: string, enum: [DEBIT, CREDIT] }
+        amount: { type: integer, format: int64 }
+        currency: { type: string }
+        created_at: { type: string, format: date-time }

@@ -1,0 +1,24 @@
+# Build output
+target/
+*.class
+
+# IDEs
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+# Secrets and local env files: never commit these
+.env
+*.env
+*.pem
+*.key
+
+# Load test output
+loadtest/results*.json

@@ -1,0 +1,61 @@
+spring:
+  application:
+    name: commoncents
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/commoncents}
+    username: ${DATABASE_USER:commoncents}
+    password: ${DATABASE_PASSWORD:commoncents}
+    hikari:
+      maximum-pool-size: 20
+  jackson:
+    # JSON uses snake_case like Stripe: customer_id, created_at, ...
+    property-naming-strategy: SNAKE_CASE
+  flyway:
+    enabled: true
+  task:
+    scheduling:
+      pool:
+        # Webhook dispatch, reconciliation and idempotency cleanup run on their own threads,
+        # so a slow webhook receiver cannot delay reconciliation.
+        size: 3
+
+server:
+  port: 8080
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+logging:
+  structured:
+    format:
+      # One JSON object per log line (Elastic Common Schema). Includes request_id from the MDC.
+      console: ecs
+
+commoncents:
+  # Local-development helpers. Empty by default; docker-compose.yml fills them in.
+  dev:
+    write-key: ${COMMONCENTS_DEV_WRITE_KEY:}
+    read-key: ${COMMONCENTS_DEV_READ_KEY:}
+    webhook-url: ${COMMONCENTS_DEV_WEBHOOK_URL:}
+    webhook-secret: ${COMMONCENTS_DEV_WEBHOOK_SECRET:}
+  rate-limit:
+    capacity: 200
+    refill-per-second: 100
+  risk:
+    velocity-max-per-minute: 5
+    review-amount: 500000      # 5,000.00 in minor units -> flag for review
+    block-amount: 5000000      # 50,000.00 in minor units -> block
+  webhooks:
+    poll-interval-ms: 1000
+    batch-size: 50
+    max-attempts: 12           # with the backoff below: retries for roughly 1-2.5 hours
+    base-backoff-ms: 5000
+    max-backoff-ms: 3600000
+    request-timeout-ms: 5000
+  idempotency:
+    retention-hours: 24
+  reconciliation-interval-ms: 300000
